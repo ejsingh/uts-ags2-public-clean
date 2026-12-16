@@ -37,13 +37,9 @@ extern "C" {
 #include "hmac_tx_amsdu.h"
 #include "mac_frame.h"
 
-/* UT debug: runtime-selectable EAPOL TX experiments
- * bit0: do not set bit_is_eapol_key_ptk
- * bit1: send EAPOL on AC_BE instead of AC_VO
- * bit2: do not set bit_is_vipframe / bit_is_needretry
- */
-int ut_eapol_mode = 0;
-module_param(ut_eapol_mode, int, 0644);
+/* UT debug: set >0 via /sys/module/wifi/parameters/ut_wifi_dbg to log EAPOL TX */
+static int ut_wifi_dbg = 0;
+module_param(ut_wifi_dbg, int, 0644);
 #include "mac_data.h"
 #include "hmac_frag.h"
 #include "hmac_11i.h"
@@ -697,11 +693,8 @@ OAL_STATIC OAL_INLINE oal_void  hmac_tx_classify_lan_to_wlan(oal_netbuf_stru *ps
             /* 如果是EAPOL帧，则进入VO队列发送 */
             OAM_INFO_LOG0(0, OAM_SF_TX, "{hmac_tx_classify_lan_to_wlan::ETHER_TYPE_PAE.}");
             uc_tid = WLAN_DATA_VIP_TID;
-            if (!(ut_eapol_mode & 4))
-            {
-                pst_tx_ctl->bit_is_vipframe  = OAL_TRUE;
-                pst_tx_ctl->bit_is_needretry = OAL_TRUE;
-            }
+            pst_tx_ctl->bit_is_vipframe  = OAL_TRUE;
+            pst_tx_ctl->bit_is_needretry = OAL_TRUE;
 
             pst_tx_ctl->en_is_eapol      = OAL_TRUE;
 #ifdef _PRE_DEBUG_MODE
@@ -710,7 +703,7 @@ OAL_STATIC OAL_INLINE oal_void  hmac_tx_classify_lan_to_wlan(oal_netbuf_stru *ps
 #endif
 
             /* 如果是4 次握手设置单播密钥，则设置tx cb 中bit_is_eapol_key_ptk 置一，dmac 发送不加密 */
-            if ((OAL_TRUE == mac_is_eapol_key_ptk((mac_eapol_header_stru *)(pst_ether_header + 1))) && !(ut_eapol_mode & 1))
+            if (OAL_TRUE == mac_is_eapol_key_ptk((mac_eapol_header_stru *)(pst_ether_header + 1)))
             {
                 pst_tx_ctl->bit_is_eapol_key_ptk = OAL_TRUE;
             }
@@ -1687,6 +1680,15 @@ OAL_INLINE oal_uint32  hmac_tx_lan_to_wlan_no_tcp_opt(mac_vap_stru *pst_vap, oal
     oal_uint32             ul_ret = HMAC_TX_PASS;
     dmac_tx_event_stru    *pst_dtx_stru;
     oal_uint8              uc_data_type;
+    oal_uint32             ul_eapol_mpdu_ret = 0;
+    oal_uint16             us_eapol_len = 0;
+    oal_uint8              uc_eapol_vip = 0;
+    oal_uint8              uc_eapol_ac = 0;
+    oal_uint8              uc_eapol_tid = 0;
+    oal_uint8              uc_eapol_ptk = 0;
+    oal_uint8              uc_eapol_mht = 0;
+    oal_uint8              uc_eapol_prot = 9;
+    oal_uint8              auc_eapol_a2[6] = {0};
 #ifdef _PRE_WLAN_FEATURE_WAPI
     hmac_user_stru              *pst_user;
     hmac_wapi_stru              *pst_wapi;
@@ -1782,29 +1784,32 @@ OAL_INLINE oal_uint32  hmac_tx_lan_to_wlan_no_tcp_opt(mac_vap_stru *pst_vap, oal
     else if (WLAN_VAP_MODE_BSS_STA == pst_hmac_vap->st_vap_base_info.en_vap_mode)
     {
         /* 处理当前MPDU */
-        pst_tx_ctl->uc_ac                     = ((MAC_DATA_EAPOL == uc_data_type) && (ut_eapol_mode & 2)) ? WLAN_WME_AC_BE : WLAN_WME_AC_VO;                  /* STA模式 非qos帧入VO队列 */
+        pst_tx_ctl->uc_ac                     = WLAN_WME_AC_VO;                  /* STA模式 非qos帧入VO队列 */
         /* DTS2015012401608, AC和tid队列要保持一致 */
         pst_tx_ctl->uc_tid =  WLAN_WME_AC_TO_TID(pst_tx_ctl->uc_ac);
 
         OAL_MIPS_TX_STATISTIC(HMAC_PROFILING_FUNC_CB_INIT);
-        if (MAC_DATA_EAPOL == uc_data_type)
+        ul_ret = hmac_tx_lan_mpdu_process_sta(pst_hmac_vap, pst_buf, pst_tx_ctl);
+        if (OAL_UNLIKELY(ut_wifi_dbg && (MAC_DATA_EAPOL == uc_data_type)))
         {
-            ul_ret = HMAC_TX_DROP_USER_NULL;
-            printk(KERN_WARNING "HI1102_EAPOL_SKIP\n");
-        }
-        else
-        {
-            ul_ret = hmac_tx_lan_mpdu_process_sta(pst_hmac_vap, pst_buf, pst_tx_ctl);
-        }
-        if (MAC_DATA_EAPOL == uc_data_type) {
             mac_ieee80211_frame_stru *eapol_hdr = pst_tx_ctl->pst_frame_header;
-            printk(KERN_WARNING "HI1102_EAPOL_TX: ret=%u vip=%u ac=%u tid=%u mpdu=%u prot=%u a2=%02x:%02x:%02x:%02x:%02x:%02x\n",
-                   ul_ret, pst_tx_ctl->bit_is_vipframe, pst_tx_ctl->uc_ac, pst_tx_ctl->uc_tid,
-                   pst_tx_ctl->us_mpdu_len,
-                   eapol_hdr ? eapol_hdr->st_frame_control.bit_protected_frame : 9,
-                   eapol_hdr ? eapol_hdr->auc_address2[0] : 0, eapol_hdr ? eapol_hdr->auc_address2[1] : 0,
-                   eapol_hdr ? eapol_hdr->auc_address2[2] : 0, eapol_hdr ? eapol_hdr->auc_address2[3] : 0,
-                   eapol_hdr ? eapol_hdr->auc_address2[4] : 0, eapol_hdr ? eapol_hdr->auc_address2[5] : 0);
+            ul_eapol_mpdu_ret = ul_ret;
+            uc_eapol_vip = pst_tx_ctl->bit_is_vipframe;
+            uc_eapol_ptk = pst_tx_ctl->bit_is_eapol_key_ptk;
+            uc_eapol_ac  = pst_tx_ctl->uc_ac;
+            uc_eapol_tid = pst_tx_ctl->uc_tid;
+            uc_eapol_mht = pst_tx_ctl->bit_80211_mac_head_type;
+            us_eapol_len = pst_tx_ctl->us_mpdu_len;
+            if (OAL_PTR_NULL != eapol_hdr)
+            {
+                uc_eapol_prot = eapol_hdr->st_frame_control.bit_protected_frame;
+                auc_eapol_a2[0] = eapol_hdr->auc_address2[0];
+                auc_eapol_a2[1] = eapol_hdr->auc_address2[1];
+                auc_eapol_a2[2] = eapol_hdr->auc_address2[2];
+                auc_eapol_a2[3] = eapol_hdr->auc_address2[3];
+                auc_eapol_a2[4] = eapol_hdr->auc_address2[4];
+                auc_eapol_a2[5] = eapol_hdr->auc_address2[5];
+            }
         }
 
 #ifdef _PRE_WLAN_FEATURE_WAPI
@@ -1883,6 +1888,15 @@ OAL_INLINE oal_uint32  hmac_tx_lan_to_wlan_no_tcp_opt(mac_vap_stru *pst_vap, oal
 
          /* 释放事件 */
         FRW_EVENT_FREE(pst_event_mem);
+
+        if (OAL_UNLIKELY(ut_wifi_dbg && (MAC_DATA_EAPOL == uc_data_type)))
+        {
+            printk(KERN_WARNING "HI1102_EAPOL_TX: mpdu_ret=%u frw_ret=%u vip=%u ptk=%u ac=%u tid=%u mht=%u mpdu=%u prot=%u a2=%02x:%02x:%02x:%02x:%02x:%02x\n",
+                   ul_eapol_mpdu_ret, ul_ret, uc_eapol_vip, uc_eapol_ptk, uc_eapol_ac, uc_eapol_tid,
+                   uc_eapol_mht, us_eapol_len, uc_eapol_prot,
+                   auc_eapol_a2[0], auc_eapol_a2[1], auc_eapol_a2[2],
+                   auc_eapol_a2[3], auc_eapol_a2[4], auc_eapol_a2[5]);
+        }
 
         OAL_MIPS_TX_STATISTIC(HMAC_PROFILING_FUNC_TX_EVENT_TO_DMAC);
 #ifdef _PRE_WLAN_PROFLING_MIPS

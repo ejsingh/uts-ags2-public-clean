@@ -1,0 +1,18 @@
+--- a/usr/share/lomiri/Components/Dialogs.qml
++++ b/usr/share/lomiri/Components/Dialogs.qml
+@@ -83,13 +83,13 @@
+ 
+     GlobalShortcut { // reboot/shutdown dialog
+         shortcut: Qt.Key_PowerDown
+-        active: Platform.isPC
++        active: false
+         onTriggered: root.lomiriSessionService.RequestShutdown()
+     }
+ 
+     GlobalShortcut { // reboot/shutdown dialog
+         shortcut: Qt.Key_PowerOff
+-        active: Platform.isPC
++        active: false
+         onTriggered: root.lomiriSessionService.RequestShutdown()
+     }
+ 

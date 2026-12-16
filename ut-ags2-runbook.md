@@ -1490,12 +1490,38 @@ Note: `adb reboot` from TWRP = recovery forever; use the raw `reboot` after clea
 
 ---
 
-## 17. Public staging of this project (2026-12-16)
+## 17. Wi-Fi WPA2 handshake - air capture results (2026-12-16, supersedes the open items in §15)
+
+**Decisive finding: the M2 never leaves the tablet.** Captured over the air with a Linux host in monitor mode. The AP's M1 retransmissions are on air; the tablet sends Probe Requests, Authentication and Assoc Requests - and then no data frame at all (neither a plaintext nor a protected M2). The AP is not at fault (two independent APs, both with correct PSKs, fail identically), and the offload data path works: an open hotspot connects, gets DHCP and pings with 0% loss.
+
+**Why Android worked, UT did not (initial hypothesis — DISPROVEN).** ELF symbol and disassembly comparison of stock `/vendor` `wifi.ko` (1,956 functions) against UT `wifi.o` (1,969 functions) showed **zero `dmac_*` host functions** in stock `wifi.ko` (DMAC runs entirely inside `cr4_asic.bin`), an identical H2D `WLAN_CFGID_*` ABI, and standard `nl80211` + `l2_packet_send` for STA EAPOL.
+
+### 17.1 Verified WPA2-PSK root cause & fix (2026-12-16) — PASS
+
+1. **Active debug blocker (`kernel-patches/hmac_tx_data.c`)**: Reverted leftover `HI1102_EAPOL_SKIP` drop block, `ut_eapol_mode` test overrides, and dead `dmac_tx_complete.c` printks; restored stock `hmac_tx_lan_mpdu_process_sta` + `WLAN_WME_AC_VO` + `bit_is_vipframe`/`bit_is_needretry`/`bit_is_eapol_key_ptk` handling with a default-off `/sys/module/wifi/parameters/ut_wifi_dbg` (`0`) post-`frw_event_dispatch_event` trace.
+2. **`mac_vap_init_user_security_port` (`kernel-patches/mac_vap.c:5509-5523`)**: Matched stock `wifi.ko` by closing `en_port_valid` (`OAL_FALSE`) for all `en_dot11RSNAActivated` VAPs until PTK install, blocking pre-handshake non-EAPOL traffic from entering DMAC.
+3. **`wlan0` MAC rule (`DTS2015022502351: MAC[0] bit1 == 0`)**: `02:11:22:33:44:55` violated Huawei's constraint reserving `bit1=1` for `p2p0`. `rootfs-patches/hi1102-wifi.service` (`After=lightdm.service`, `%`-free `cut -c1-2` check) reads `/data/misc/wifi/macwifi` (`<WIFI_MAC>`, `bit1=0`) and sets `wlan0` MAC via `ip link set dev wlan0 down` / `address` / `up`.
+4. **NetworkManager powersave config (`rootfs-patches/zz-hi1102-wifi.conf`)**: Renamed `99-hi1102-wifi.conf` -> `zz-hi1102-wifi.conf` so `wifi.powersave = 2` sorts after `default-wifi-powersave-on.conf` (`wifi.powersave = 3`).
+5. **Default-off DMAC OAM mirror (`kernel-patches/oam_main.c`)**: Added `ut_dmac_oam_log` (`/sys/module/plat/parameters/ut_dmac_oam_log`, default `0`) in `oam_rx_post_action_function`.
+6. **Network Settings / `NetworkManager` spin fix (`kernel-patches/wal_linux_cfg80211.c:5365-5374`)**: `wal_cfg80211_dump_station` returning `OAL_SUCC` caused infinite `NL80211_CMD_GET_STATION` netlink dumps (`NLM_F_MULTI`), pinning `NetworkManager` at ~88% CPU and freezing Lomiri Network Settings; fixed by returning `-ENOENT`.
+
+**Verified on kernel `#22` (`p30` only, clean reboot)**: `NetworkManager` and `hi1102-wifi` both `active`, `wlan0` MAC `<WIFI_MAC>`, `iw dev wlan0 station dump` exits `0` immediately, `NetworkManager` ~1.6–2.0% CPU (`nmcli` `connected:full`), `<WPA2_SSID>` WPA2-PSK DHCP IPv4 + `ping 1.1.1.1` 0% loss, `dmesg` clean.
+
+## 18. Power button & touch-to-wake (2026-12-16)
+
+- **Short-press popup root cause**: `/usr/share/lomiri/Components/Dialogs.qml:85-95` binds `GlobalShortcut` (`Qt.Key_PowerDown` and `Qt.Key_PowerOff`) with `active: Platform.isPC` (`true` on this tablet), firing `RequestShutdown()` immediately on short press. `PhysicalKeysMapper.qml` already implements the 2s hold (`powerKeyLongPressTime: 2000` -> `Shell.qml:271` `dialogs.showPowerDialog()`).
+- **Persistent fix (`rootfs-patches/Dialogs.qml.patch`)**: Set `active: false` on both `Qt.Key_PowerDown` and `Qt.Key_PowerOff` `GlobalShortcut` blocks (`Dialogs.qml.bak` preserved).
+- **Persistent touch-to-wake (`rootfs-patches/ut-touch-wake.{py,service}`)**: Enabled via systemd (`After=repowerd.service`, `~0.3%` CPU). Best-effort enables `/sys/touchscreen/wakeup_gesture_enable=1` and listens on `huawei,ts_kit` (`/dev/input/event3`) for `BTN_TOUCH` (`330`), `KEY_F1` (`59` / `TS_DOUBLE_CLICK`), or `ABS_MT_TRACKING_ID` (`57`) when `lcd_backlight0/brightness == 0`, waking the display via `com.canonical.Unity.Screen.keepDisplayOn` + `removeDisplayOnRequest`.
+- **Hardware caveats**: `echo 1 > /sys/touchscreen/easy_wakeup_gesture` returns `-EIO` (`TS_PALM_SWITCH` unsupported in FocalTech firmware), `repowerd` `getDoubleTapToWakeSupported` is `false`, and full MIPI DSI panel power-down (`HWC setPowerMode`) adds ~1–2s wake latency.
+
+## 19. Public staging of this project (2026-12-16)
 
 The project is staged publicly at
 `https://github.com/ejsingh/uts-ags2-public-clean` (repo `uts-ags2-public-clean`).
 Contents: the runbook, device docs, REA_WORKLOG, plans, helper scripts, kernel patch
-sources (`kernel-patches/dmac_tx_complete.c`, `kernel-patches/hmac_tx_data.c`),
+sources (`kernel-patches/hmac_tx_data.c`, `kernel-patches/mac_vap.c`,
+`kernel-patches/wal_linux_cfg80211.c`, `kernel-patches/oam_main.c`), and UT rootfs/systemd
+patches (`rootfs-patches/`).
 No device binaries are included (see README, section "What is redacted / excluded (and why)").
 All secrets were redacted (Wi-Fi PSK, Moto hotspot password, adb serial appear as
 `[REDACTED]`). Large/irrelevant binaries (rootfs images, vendor/product/cust partitions,

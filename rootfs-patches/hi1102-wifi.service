@@ -1,0 +1,11 @@
+[Unit]
+Description=Init HiSilicon hi1102 Wi-Fi
+After=lightdm.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'sleep 10; echo init > /sys/hisys/boot/plat; sleep 1; echo init > /sys/hisys/boot/wifi; i=0; while [ $i -lt 50 ] && [ ! -e /sys/class/net/wlan0 ]; do sleep 0.1; i=$((i+1)); done; MAC=$(tr -d " \r\n" < /data/misc/wifi/macwifi 2>/dev/null); case "$MAC" in ??:??:??:??:??:??) O1=$((0x$(echo "$MAC" | cut -c1-2))); [ $((O1 & 2)) -eq 0 ] || MAC="00:11:22:33:44:55";; *) MAC="00:11:22:33:44:55";; esac; ip link set dev wlan0 down 2>/dev/null || true; ip link set dev wlan0 address "$MAC" 2>/dev/null || true; ip link set dev wlan0 up 2>/dev/null || true'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

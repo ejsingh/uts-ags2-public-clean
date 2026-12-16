@@ -1,0 +1,12 @@
+[Unit]
+Description=Wake display on touchscreen press/gesture
+After=repowerd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /etc/systemd/system/ut-touch-wake.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
