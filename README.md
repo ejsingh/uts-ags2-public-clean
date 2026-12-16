@@ -31,7 +31,7 @@ ut-ags2-public-clean/
 ## What is redacted / excluded (and why)
 
 - **Secrets** (Wi-Fi PSK, Moto hotspot password, adb device serial, Bluetooth controller
-  MAC, LAN IPs, host names such as `llm@100.111.34.14`) appear as `[REDACTED]` or were
+  MAC, LAN IPs, host names) appear as `[REDACTED]` or were
   replaced with generic labels; they must not be published.
 - **Device binaries are not included** (bk-p30/p31/p32.img, TWRP_3.5.2-prague.img,
   kernel.img, ramdir.img, vbmeta_disabled.img). Partitions/kernels can embed serials,
